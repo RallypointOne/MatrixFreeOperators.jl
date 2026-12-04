@@ -58,6 +58,48 @@ would leave ghosts silently unfilled.
 """
 struct Interface <: AbstractBC end
 
+"""
+    FunctionBC(f)
+
+Boundary condition whose ghost fill is the user callback `f`, for physical faces the
+homogeneous mirrors cannot express: a reflecting wall (flip only the normal momentum
+of an `SVector` state), a state-dependent inflow, an extrapolation outflow. Works as
+a face BC on a [`CartesianGrid`](@ref) and on a [`BlockForest`](@ref) (whose
+`apply_bc!` face pass calls it on every boundary leaf).
+
+`f(ghost, interior, dim, side)` fills `ghost` in place and is called once per
+(face, block), after the faces of dimensions `1:dim-1` are filled:
+
+- `ghost` and `interior` are views of the padded array of the same shape: all `halo`
+  ghost layers, and the `halo` interior layers next to the face. Along `dim` both
+  are ordered **outward from the face** — index `k` is the `k`-th layer from the
+  face on either side, so `ghost[k]` is the mirror image of `interior[k]` on the low
+  and the high face alike. Transverse dimensions span the full padded extent (ghost
+  layers of lower dimensions included, already filled, so corners come out as
+  ghost-of-ghost values like the built-in BCs).
+- `dim` is the face-normal dimension and `side` is `-1` (low) or `+1` (high), so the
+  outward normal is `side · e_dim`.
+
+```julia
+# reflecting wall for state (ρ, ρu, ρv, ρE) on a y-face: mirror, flip ρv
+reflect(u) = SVector(u[1], u[2], -u[3], u[4])
+wall = FunctionBC((g, i, d, s) -> (g .= reflect.(i)))
+# zeroth-order extrapolation outflow
+outflow = FunctionBC((g, i, d, s) -> (g .= selectdim(i, d, 1:1)))
+```
+
+Time-dependent data: the callback has no time argument; close over a `Ref` and
+update it before each fill (`tnow = Ref(0.0); FunctionBC((g, i, d, s) -> … tnow[] …)`).
+
+The callback is arbitrary code, so the BC is **not linear**: it has no adjoint
+(`fold_bc!` throws), no affine lift (`boundary_rhs` treats it as zero), and it runs
+only on the host loops — a packed field on a GPU backend throws. Meant for explicit
+time stepping of nonlinear systems, not for Krylov solves.
+"""
+struct FunctionBC{F} <: AbstractBC
+    f::F
+end
+
 # Whether any face is an Interface — i.e. the grid is a forest leaf whose
 # cross-block ghost values are external inputs, so a stencil's adjoint must
 # scatter cotangents into them instead of shortcutting through the forward
@@ -81,6 +123,7 @@ _source_high(::AbstractBC, h::Int, n::Int, k::Int) = h + n + 1 - k
 # beats silently unfilled ghosts.
 _require_face_bc(::Dirichlet) = nothing
 _require_face_bc(::Neumann) = nothing
+_require_face_bc(::FunctionBC) = nothing
 function _require_face_bc(bc::AbstractBC)
     throw(
         ArgumentError(
@@ -122,12 +165,39 @@ function _apply_bc_dims!(data, g, ::Val{D}, bcs::Tuple) where {D}
         _fill_ghost!(data, Val(D), h + 1 - k, lo, _source_low(lo, h, n, k))
         _fill_ghost!(data, Val(D), h + n + k, hi, _source_high(hi, h, n, k))
     end
+    _fill_face!(data, Val(D), -1, lo, h, n)
+    _fill_face!(data, Val(D), 1, hi, h, n)
     return _apply_bc_dims!(data, g, Val(D + 1), Base.tail(bcs))
 end
 _apply_bc_dims!(data, g, ::Val, ::Tuple{}) = nothing
 
 # Interface faces are filled by halo_update!, not the homogeneous BC fill.
 _fill_ghost!(data, ::Val, ghost::Int, ::Interface, source::Int) = nothing
+# A FunctionBC fills its whole face at once in _fill_face!, not layer by layer.
+_fill_ghost!(data, ::Val, ghost::Int, ::FunctionBC, source::Int) = nothing
+
+# Whole-face fill hook, run after a dimension's per-layer fills: a no-op for the
+# mirror BCs, the user callback for FunctionBC (see its docstring for the view
+# layout — both views ordered outward from the face).
+_fill_face!(data, ::Val, side::Int, ::AbstractBC, h::Int, n::Int) = nothing
+function _fill_face!(data, ::Val{D}, side::Int, bc::FunctionBC, h::Int, n::Int) where {D}
+    if side == -1
+        ghost = _dimslice(data, Val(D), h:-1:1)
+        inner = _dimslice(data, Val(D), (h + 1):(2h))
+    else
+        ghost = _dimslice(data, Val(D), (h + n + 1):(h + n + h))
+        inner = _dimslice(data, Val(D), (h + n):-1:(n + 1))
+    end
+    bc.f(ghost, inner, D, side)
+    return nothing
+end
+
+_bc_sign(::FunctionBC) = throw(
+    ArgumentError(
+        "FunctionBC runs on the host loops only; a packed field on a GPU backend " *
+        "cannot call it",
+    ),
+)
 function _fill_ghost!(data, dim::Val, ghost::Int, bc::AbstractBC, source::Int)
     dst = _dimslice(data, dim, ghost:ghost)
     src = _dimslice(data, dim, source:source)
@@ -162,6 +232,9 @@ _fold_bc_dims!(data, g, ::Val, ::Tuple{}) = nothing
 
 # Interface faces are folded by halo_update_adjoint!, not the homogeneous adjoint.
 _fold_ghost!(data, ::Val, ghost::Int, ::Interface, source::Int) = nothing
+_fold_ghost!(data, ::Val, ghost::Int, ::FunctionBC, source::Int) = throw(
+    ArgumentError("FunctionBC is an arbitrary callback: it has no adjoint to fold"),
+)
 function _fold_ghost!(data, dim::Val, ghost::Int, bc::AbstractBC, source::Int)
     dst = _dimslice(data, dim, ghost:ghost)
     src = _dimslice(data, dim, source:source)
@@ -266,6 +339,7 @@ _fill_inhomogeneous_dims!(data, g, ::Val, ::Tuple{}) = nothing
 
 _offset_ghost!(data, ::Val, ghost::Int, ::Periodic, Δ, k::Int) = nothing
 _offset_ghost!(data, ::Val, ghost::Int, ::Interface, Δ, k::Int) = nothing
+_offset_ghost!(data, ::Val, ghost::Int, ::FunctionBC, Δ, k::Int) = nothing
 function _offset_ghost!(data, dim::Val, ghost::Int, bc::Dirichlet, Δ, k::Int)
     iszero(bc.value) && return nothing
     dst = _dimslice(data, dim, ghost:ghost)
