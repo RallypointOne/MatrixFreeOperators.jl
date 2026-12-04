@@ -653,6 +653,12 @@ function _fill_bcfaces_dims!(
             )
         end
     end
+    for i in flo
+        _fill_face!(_leaf_array(store, lay, i), Val(D), -1, lo, h, n)
+    end
+    for i in fhi
+        _fill_face!(_leaf_array(store, lay, i), Val(D), 1, hi, h, n)
+    end
     return _fill_bcfaces_dims!(
         store, lay, Base.tail(bcs), Base.tail(faces), Base.tail(halo), Base.tail(sz), Val(D + 1)
     )

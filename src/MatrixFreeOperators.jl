@@ -10,7 +10,7 @@ import AcceleratedKernels as AK
 export AbstractGrid, CartesianGrid, getgrid
 export dimension, spacing, local_size, halo_width, boundary_conditions
 export interior, isinterior, padded_size, cell_center, coarsen, halo_update!, partition_grid
-export AbstractBC, Periodic, Dirichlet, Neumann, apply_bc!, fold_bc!
+export AbstractBC, Periodic, Dirichlet, Neumann, FunctionBC, apply_bc!, fold_bc!
 export BlockForest, BlockField, PackedBlockField, pack, unpack
 export refine!, coarsen!, balance!, leaves, regrid!
 export Interpolated, Conservative, SlopeLimited, with_transfer
