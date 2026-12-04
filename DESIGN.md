@@ -904,6 +904,17 @@ pre-built.
     and the forest face pass steps underneath the `_bc_storage!` seam when a BC is
     not linear, because that rule's reverse pass is a transpose a callback does
     not have.
+  - **Built (`FluxRegister`, refluxing):** at a 2:1 face the coarse leaf's flux and
+    the area average of the fine leaves' fluxes disagree, so a finite-volume update
+    leaks the difference. Per-leaf sweeps deposit their boundary-face fluxes with
+    `store_flux!(reg, i, d, side, F; weight)` (one buffer per (leaf, face), so
+    threaded sweeps never collide; non-C/F faces are a table-lookup no-op), and
+    `reflux!(u, reg, dt)` replaces the coarse flux by the fine average in the coarse
+    cells beside each face, then clears the register. Multi-stage integrators
+    deposit each stage with its weight in the final combination. Global dt — no
+    subcycling, which would need per-level time bookkeeping and time-interpolated
+    coarse ghosts; the cell-count saving is the AMR win this targets. Driven by the
+    same per-generation `ConservativeSchedule` face list as the conservative fill.
   - **Built (AMR driver, #13):** a single atomic **`regrid!(u, more...; refine,
     coarsen)`** — per-block criteria evaluated on a live field (each criterion
     receives the leaf as a `Field`; per-block marking is the native granularity),
