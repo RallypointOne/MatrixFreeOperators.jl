@@ -282,7 +282,13 @@ end
 # sweep's execution order, so uniform-forest behavior is bit-identical.
 function _build_exchange_schedule(bf::BlockForest{N,T}) where {N,T}
     forest, h, n = bf.forest, bf.halo, bf.blocksize
-    forest.uniform[] || _validate_coarse_fine(bf)
+    # A refined forest with a wider halo is the conservative (hyperbolic) fill's
+    # territory: the quadratic emitters below index a single ghost layer, so they
+    # are skipped rather than run with the wrong geometry, and the default
+    # `halo_update!` refuses the schedule (`cf_skipped`). Same-level copies and the
+    # physical-BC face lists are width-generic and still built.
+    cf_skipped = !forest.uniform[] && !all(==(1), h)
+    forest.uniform[] || cf_skipped || _validate_coarse_fine(bf)
     copies = CopyDescriptor{N}[]
     interp, interp_terms = GhostFill{N}[], SlabTerm{N,T}[]
     restrict, restrict_terms = GhostFill{N}[], SlabTerm{N,T}[]
@@ -303,7 +309,7 @@ function _build_exchange_schedule(bf::BlockForest{N,T}) where {N,T}
                     _face_box(d, source, h, n), _face_box(d, ghost, h, n),
                 ),
             )
-        else
+        elseif !cf_skipped
             cover = leaf_covering(forest, nbr)
             if cover !== nothing                    # K is the finer side
                 cover.level == K.level - 1 || _throw_unbalanced(K)
@@ -315,7 +321,7 @@ function _build_exchange_schedule(bf::BlockForest{N,T}) where {N,T}
     end
     return ExchangeSchedule{N,T}(
         copies, interp, interp_terms, restrict, restrict_terms, cfflux, bcfaces,
-        forest.generation[],
+        cf_skipped, forest.generation[],
     )
 end
 
@@ -352,9 +358,19 @@ no axis-aligned stencil reads and adjoints require to be zero.
 """
 function halo_update!(x::AbstractBlockField, g::BlockForest)
     _require_current(x)
-    _run_exchange!(x, g, _exchange_schedule(g))
+    sched = _exchange_schedule(g)
+    sched.cf_skipped && _throw_cf_halo(g)
+    _run_exchange!(x, g, sched)
     return x
 end
+
+@noinline _throw_cf_halo(g::BlockForest) = throw(
+    ArgumentError(
+        "coarse–fine interface interpolation requires halo width 1 in every " *
+        "dimension, got $(g.halo); a refined forest with a wider halo is filled " *
+        "by the conservative fill, halo_update!(x, g, ConservativeLimited())",
+    ),
+)
 
 # Forward-exchange execution seam — device layouts override per (layout, backend)
 # with batched descriptor kernels (transfer_kernels.jl); the reference runs
@@ -519,7 +535,9 @@ corner-aware exchange.
 """
 function halo_update_adjoint!(x::AbstractBlockField, g::BlockForest)
     _require_current(x)
-    _exchange_storage_adjoint!(_storage(x), _layout(x), _exchange_schedule(g))
+    sched = _exchange_schedule(g)
+    sched.cf_skipped && _throw_cf_halo(g)
+    _exchange_storage_adjoint!(_storage(x), _layout(x), sched)
     return x
 end
 
