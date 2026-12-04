@@ -14,7 +14,7 @@ export AbstractBC, Periodic, Dirichlet, Neumann, FunctionBC, apply_bc!, fold_bc!
 export BlockForest, BlockField, PackedBlockField, pack, unpack
 export refine!, coarsen!, balance!, leaves, regrid!
 export Interpolated, Conservative, SlopeLimited, with_transfer
-export ConservativeLimited
+export ConservativeLimited, FluxRegister, store_flux!, reflux!
 export AbstractField, Field, Center, scalar_field, vector_field, set!, ncomponents, component
 export flatten, flat_to_interior!, interior_to_flat!
 export op!, compatible, check_compatible, check_layout, same_layout
@@ -46,6 +46,7 @@ include("blockfield.jl")
 include("packedfield.jl")
 include("transfer.jl")
 include("conservative_fill.jl")
+include("flux_register.jl")
 include("transfer_kernels.jl")
 include("operators/abstract.jl")
 include("operators/algebra.jl")
