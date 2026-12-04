@@ -888,6 +888,15 @@ pre-built.
     only. The coarse–fine face list (`ConservativeSchedule`, one record per coarse
     face × abutting fine leaf) is cached per generation on the forest beside the
     exchange schedule, whose copies and BC face lists it reuses.
+  - **Built (`FunctionBC`):** a callback face BC, `f(ghost, interior, dim, side)`,
+    called once per (face, block) after the dimension's per-layer mirror fills, on
+    both single grids and the forest face pass. Both views are ordered outward from
+    the face so one callback serves the low and high side. It is the escape hatch
+    for nonlinear physical BCs (reflecting walls, state-dependent inflow,
+    extrapolation outflow): no adjoint (`fold_bc!` throws), no affine lift, host
+    loops only. Time enters by closing over a `Ref`, not through `apply_bc!` —
+    adding a time argument would widen the `_bc_storage!` Enzyme seam for a BC that
+    can never be differentiated anyway.
   - **Built (AMR driver, #13):** a single atomic **`regrid!(u, more...; refine,
     coarsen)`** — per-block criteria evaluated on a live field (each criterion
     receives the leaf as a `Field`; per-block marking is the native granularity),
