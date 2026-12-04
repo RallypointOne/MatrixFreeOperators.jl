@@ -42,7 +42,7 @@ Requirements on a refined forest: every `blocksize` even, `≥ 4`, and `≥ 2·h
 indexing: CPU storage only (vector-of-blocks or a packed field on the CPU). Not
 linear — there is no adjoint and no AD rule; use it for explicit time stepping.
 
-See also: [`halo_update!`](@ref).
+See also: [`halo_update!`](@ref), [`FluxRegister`](@ref).
 """
 struct ConservativeLimited end
 
