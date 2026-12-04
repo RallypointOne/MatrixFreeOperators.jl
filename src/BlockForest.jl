@@ -40,6 +40,7 @@ struct BlockForest{N,T,BC<:Tuple,Dev} <: AbstractGrid{N}
     device::Dev
     schedule::Base.RefValue{ExchangeSchedule{N,T}}   # per-generation halo-exchange cache
     schedule_device::Base.RefValue{_AbstractDeviceSchedule}  # flattened twin, keyed on generation + backend
+    schedule_cons::Base.RefValue{ConservativeSchedule{N}}    # coarse–fine face list for ConservativeLimited
 end
 
 function BlockForest(
@@ -66,6 +67,7 @@ function BlockForest(
         forest, base.extent, base.spacing, blocksize, base.halo, base.bc, base.device,
         Ref(_empty_schedule(Val(N), T)),
         Ref{_AbstractDeviceSchedule}(_NoDeviceSchedule()),
+        Ref(_empty_conservative_schedule(Val(N))),
     )
 end
 
@@ -211,6 +213,6 @@ function Adapt.adapt_structure(to, bf::BlockForest{N,T}) where {N,T}
     # shared Ref can never serve the wrong device).
     return BlockForest{N,T,typeof(bf.bc),typeof(device)}(
         bf.forest, bf.extent, bf.spacing0, bf.blocksize, bf.halo, bf.bc, device,
-        bf.schedule, bf.schedule_device,
+        bf.schedule, bf.schedule_device, bf.schedule_cons,
     )
 end

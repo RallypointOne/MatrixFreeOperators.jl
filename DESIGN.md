@@ -862,11 +862,32 @@ pre-built.
     `isselfadjoint(laplacian(bf))` is `false` on a non-uniform forest (queried live)
     — the adjoint folds/shortcuts degrade to the declared transpose, never a wrong
     result. Requires halo width 1 and even blocksize ≥ 4 per dim (validated at
-    schedule build; uniform forests keep the looser v1 constraints). `Composed`
+    schedule build; uniform forests keep the looser v1 constraints). A refined
+    forest with a wider halo still builds its schedule (same-level copies and BC
+    face lists are width-generic) but skips the quadratic fills, and the default
+    `halo_update!` refuses it. `Composed`
     works on forests: its intermediate is a whole `BlockField` and every combinator
     (apply, prepared apply, adjoint, `boundary_rhs`) recurses at the forest level,
     so the intermediate gets its inter-block exchange — the per-leaf path would
     silently miss the cross-block coupling.
+  - **Built (conservative coarse–fine fill for hyperbolic state):**
+    `halo_update!(x, g, ConservativeLimited())` — a second, per-call fill policy
+    beside the elliptic default, not a replacement for it. Shock-capturing
+    finite-volume schemes want the opposite trade-off from the Laplacian: no new
+    extrema rather than quadratic accuracy, ghost values that are honest cell
+    averages, and as many ghost layers as the reconstruction reads. Fine→coarse
+    ghosts are the `2⁻ᴺ` volume average of the covered fine interior cells;
+    coarse→fine ghosts are the coarse value plus minmod-limited slopes
+    (componentwise for `SVector` state) at the `±1/4` sub-cell offsets, reading
+    the just-averaged coarse ghosts in the normal direction and coarse interior
+    cells only in the tangential ones (zero slope at the coarse leaf's tangential
+    edge, so the fill never depends on the BC pass or a neighbor's fill order).
+    Any halo width; requires even blocksize ≥ max(4, 2·halo). Corner ghosts are
+    not filled across coarse–fine faces — dimension-split sweeps never read them.
+    Nonlinear (the limiter), so no adjoint and no AD rule; host loops, CPU storage
+    only. The coarse–fine face list (`ConservativeSchedule`, one record per coarse
+    face × abutting fine leaf) is cached per generation on the forest beside the
+    exchange schedule, whose copies and BC face lists it reuses.
   - **Built (AMR driver, #13):** a single atomic **`regrid!(u, more...; refine,
     coarsen)`** — per-block criteria evaluated on a live field (each criterion
     receives the leaf as a `Field`; per-block marking is the native granularity),
