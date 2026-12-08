@@ -25,7 +25,7 @@ function residual!(du, u, bf, law::ScalarLaw, reg, weight)
             # face m along d sits between padded cells h+m-1 and h+m
             faces = CartesianIndices(ntuple(t -> t == d ? (1:(n[t] + 1)) : (1:n[t]), 2))
             F = map(faces) do J
-                IR = CartesianIndex(ntuple(t -> h[t] + J[t] - (t == d ? 0 : 0), 2))
+                IR = CartesianIndex(ntuple(t -> h[t] + J[t], 2))
                 IL = IR - e
                 uL = a[IL] + _mm(a[IR] - a[IL], a[IL] - a[IL - e]) / 2
                 uR = a[IR] - _mm(a[IR + e] - a[IR], a[IR] - a[IL]) / 2
@@ -126,24 +126,24 @@ end
         # the far side. The solution is y-independent, so compare against uniform runs
         # at the band's and at the base resolution.
         burgers = ScalarLaw((u, d) -> d == 1 ? u^2 / 2 : zero(u), (u, d) -> d == 1 ? abs(u) : zero(u))
-        step(x) = (1 / 16 < x[1] < 3 / 16) ? 1.0 : 0.0     # edges on coarse faces: same mass on every grid
+        pulse(x) = (1 / 16 < x[1] < 3 / 16) ? 1.0 : 0.0    # edges on coarse faces: same mass on every grid
         band(x) = 0.3 < x[1] < 0.7
         # exact shock position once the rarefaction catches it (t > 1/4): 1/16 + √(t/4)
         dt = 0.2 / 64
-        run(bf, reg, T) = begin
-            u = initial(bf, step)
-            foreach(_ -> ssprk2!(u, bf, burgers, dt, reg === nothing ? nothing : reg(u)), 1:round(Int, T / dt))
+        evolve(bf, T; reflux=false) = begin
+            u = initial(bf, pulse)
+            reg = reflux ? FluxRegister(u) : nothing
+            foreach(_ -> ssprk2!(u, bf, burgers, dt, reg), 1:round(Int, T / dt))
             u
         end
         xs = map(k -> SVector((k - 0.5) / 64, 0.5), 1:64)
         for T ∈ (1.2, 2.6)                        # shock inside the band, then past it
             bfa = forest(32, band)
             @test !bfa.forest.uniform[]
-            ua0 = initial(bfa, step)
-            reg = FluxRegister(ua0)
-            ua = run(bfa, _ -> reg, T)
+            ua0 = initial(bfa, pulse)
+            ua = evolve(bfa, T; reflux=true)
             (bff, bfc) = (forest(64, nothing), forest(32, nothing))
-            (uf, uc) = (run(bff, nothing, T), run(bfc, nothing, T))
+            (uf, uc) = (evolve(bff, T), evolve(bfc, T))
             (a, f, c) = map(((u, bf),) -> map(x -> sample(u, bf, x), xs), ((ua, bfa), (uf, bff), (uc, bfc)))
             errA = sum(abs, a .- f) / 64
             errC = sum(abs, c .- f) / 64
@@ -159,5 +159,40 @@ end
             @test abs(shock(a) - shock(f)) ≤ 1 / 32
             @test errA ≤ errC * (1 + 1e-6)
         end
+    end
+
+    @testset "each coarse face cell pairs with the fine faces over it (3D)" begin
+        # Total mass cannot see a mis-paired face: any permutation of which fine faces
+        # feed which coarse cell sums the same. So deposit a flux that is linear in
+        # position on both sides. The average over the 4 fine faces of a coarse face
+        # cell is then the coarse value exactly, so a correct reflux! changes nothing,
+        # while a wrong quadrant or fine pair leaves an O(1) correction.
+        base = CartesianGrid(
+            ntuple(_ -> (0.0, 1.0), 3), (16, 16, 16); halo=(2, 2, 2),
+            bc=ntuple(_ -> (Periodic(), Periodic()), 3),
+        )
+        bf = BlockForest(base; blocksize=(4, 4, 4), maxlevel=1)
+        refine!(bf, x -> all(c -> 0.25 < c < 0.75, x))     # inner 2×2×2 roots: no C/F face wraps
+        u = initial(bf, _ -> 1.0)
+        u0 = copy(u)
+        reg = FluxRegister(u)
+        g(x) = 1 + 2 * x[1] - 3 * x[2] + 5 * x[3]
+        (h, n) = (bf.halo, bf.blocksize)
+        for i ∈ 1:nleaves(bf), d ∈ 1:3, side ∈ (-1, 1)
+            lg = leaf_grid(bf, i)
+            # a face center is the center of the interior cell behind it, moved half a cell out
+            half = SVector(ntuple(t -> t == d ? side * spacing(lg)[t] / 2 : 0.0, 3))
+            layer = side == -1 ? h[d] + 1 : h[d] + n[d]
+            F = map(CartesianIndices(ntuple(t -> t == d ? (1:1) : (1:n[t]), 3))) do J
+                I = CartesianIndex(ntuple(t -> t == d ? layer : h[t] + J[t], 3))
+                g(cell_center(lg, I) + half)
+            end
+            store_flux!(reg, i, d, side, F)
+        end
+        reflux!(u, reg, 1.0)
+        change = maximum(i -> maximum(abs, _block_array(u, i) .- _block_array(u0, i)), 1:nleaves(bf))
+        @info "linear-flux reflux" cf_faces = length(reg.faces) max_change = change
+        @test length(reg.faces) == 96       # 6 sides × 4 coarse leaves × 4 fine leaves each
+        @test change ≤ 1e-12
     end
 end
