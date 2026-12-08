@@ -222,6 +222,15 @@ end
 
 KernelAbstractions.get_backend(g::CartesianGrid) = g.device
 
+# Whether `backend` stores plain host `Array`s, so the fused host broadcasts are the
+# execution mode to use and the batched device kernels are not. Ask this, never
+# `backend isa KernelAbstractions.GPU`: KernelAbstractions 0.10 deprecated `GPU` to
+# an alias of `Backend` and made `CPU` the POCL backend, so `isa GPU` holds for every
+# backend there and a "GPU only" gate sends host arrays through the kernels — still
+# numerically right, but no longer bit-identical to the host path, and allocating.
+# `CPU` names the host backend on 0.9 and 0.10 alike.
+_host_backend(backend) = backend isa KernelAbstractions.CPU
+
 _inv_spacing(g::AbstractGrid{N}) where {N} = ntuple(d -> inv(spacing(g)[d]), Val(N))
 _inv_spacing2(g::AbstractGrid{N}) where {N} = ntuple(d -> inv(spacing(g)[d]^2), Val(N))
 
