@@ -48,8 +48,12 @@ function _coeff_ghost_dims!(data, g, ::Val{D}, bcs::Tuple) where {D}
     h = halo_width(g)[D]
     n = local_size(g)[D]
     for k in 1:h
-        _copy_coeff_ghost!(data, Val(D), h + 1 - k, lo, _source_low(lo, h, n, k))
-        _copy_coeff_ghost!(data, Val(D), h + n + k, hi, _source_high(hi, h, n, k))
+        _copy_coeff_ghost!(
+            data, Val(D), _ghost_layer(-1, k, h, n), lo, _source_layer(lo, -1, k, h, n)
+        )
+        _copy_coeff_ghost!(
+            data, Val(D), _ghost_layer(1, k, h, n), hi, _source_layer(hi, 1, k, h, n)
+        )
     end
     return _coeff_ghost_dims!(data, g, Val(D + 1), Base.tail(bcs))
 end
@@ -131,7 +135,8 @@ function _coeff_mirror!(
 ) where {N}
     hd, nd = h[d], n[d]
     for k in 1:hd
-        ghost, source = side == -1 ? (hd + 1 - k, hd + k) : (hd + nd + k, hd + nd + 1 - k)
+        ghost = _ghost_layer(side, k, hd, nd)
+        source = _interior_layer(side, k, hd, nd)
         _leaf_view(store, lay, i, _face_box(d, ghost:ghost, h, n)) .=
             _leaf_view(store, lay, i, _face_box(d, source:source, h, n))
     end

@@ -144,16 +144,18 @@ function _slab_ghost_layout(
         cands = Tuple{Int,Int}[]
         for k in 1:h
             zlow = first(zr) - k
+            ghost_low = _ghost_layer(-1, k, h, length(zr))
             if periodic
-                push!(cands, (mod1(zlow, n), h + 1 - k))
+                push!(cands, (mod1(zlow, n), ghost_low))
             elseif zlow >= 1
-                push!(cands, (zlow, h + 1 - k))
+                push!(cands, (zlow, ghost_low))
             end
             zhigh = last(zr) + k
+            ghost_high = _ghost_layer(1, k, h, length(zr))
             if periodic
-                push!(cands, (mod1(zhigh, n), h + length(zr) + k))
+                push!(cands, (mod1(zhigh, n), ghost_high))
             elseif zhigh <= n
-                push!(cands, (zhigh, h + length(zr) + k))
+                push!(cands, (zhigh, ghost_high))
             end
         end
         sort!(cands; by=c -> (owner_of[c[1]], c[1]))

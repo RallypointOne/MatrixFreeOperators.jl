@@ -230,13 +230,15 @@ function _bc_faces_launch!(
     for k in 1:h
         if !isempty(flo)
             kernel!(
-                data, flo, _bc_sign(lo), h + 1 - k, _source_low(lo, h, n, k), Val(D);
+                data, flo, _bc_sign(lo), _ghost_layer(-1, k, h, n),
+                _source_layer(lo, -1, k, h, n), Val(D);
                 ndrange=(tshape..., length(flo)),
             )
         end
         if !isempty(fhi)
             kernel!(
-                data, fhi, _bc_sign(hi), h + n + k, _source_high(hi, h, n, k), Val(D);
+                data, fhi, _bc_sign(hi), _ghost_layer(1, k, h, n),
+                _source_layer(hi, 1, k, h, n), Val(D);
                 ndrange=(tshape..., length(fhi)),
             )
         end

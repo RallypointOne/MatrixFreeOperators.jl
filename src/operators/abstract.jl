@@ -331,8 +331,8 @@ function _gather_ghost_dims!(
     α, β,
 ) where {N,D,F}
     h, n = first(rest)
-    _gather_box!(x̄, ȳ, gather, _ghost_box(hn, Val(D), 1:h), α, β)
-    _gather_box!(x̄, ȳ, gather, _ghost_box(hn, Val(D), (h + n + 1):(n + 2h)), α, β)
+    _gather_box!(x̄, ȳ, gather, _ghost_box(hn, Val(D), _ghost_layers(-1, h, n)), α, β)
+    _gather_box!(x̄, ȳ, gather, _ghost_box(hn, Val(D), _ghost_layers(1, h, n)), α, β)
     return _gather_ghost_dims!(x̄, ȳ, gather, hn, Val(D + 1), Base.tail(rest), α, β)
 end
 _gather_ghost_dims!(x̄, ȳ, gather, hn, ::Val, ::Tuple{}, α, β) = nothing

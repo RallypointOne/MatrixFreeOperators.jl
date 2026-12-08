@@ -169,7 +169,8 @@ apply(L::Laplacian, x::Field)
       halo_update!(x, g)                        # SAME — identity on a CartesianGrid
       apply_bc!(x)                              # MUTATES x.data ghost layers
         _apply_bc_dims!(x.data, g, Val(1), g.bc)  #   dims ascend 1:N
-          _fill_ghost!(data, Val(D), ghost, bc, source)
+          _fill_dim!((data,), (data,), Val(D), (lo, hi), h, n)  # layers outward, low then high
+            _fill_ghost!(data, Val(D), ghost, bc, source)
                                     #   ghost .= _bc_sign(bc) .* source; Periodic +1 wrap,
                                     #   Dirichlet -1 mirror, Neumann +1 mirror,
                                     #   Interface skipped entirely
@@ -875,10 +876,12 @@ touches a BC ghost. Fine→coarse is flux matching, not volume averaging — a p
 and it **reads the fine children's interpolation-filled ghosts**. That is why
 `interp` must run before `restrict`, always.
 
-**4. The physical BC pass reuses the single-grid primitives verbatim.** It walks
-the per-face leaf-index lists and calls the same `_fill_ghost!`, `_source_low`,
-`_source_high` and `_bc_sign` helpers §1 uses, in the same ascending dimension
-order. That is what keeps layer indexing, corner order and mirror signs bitwise
+**4. The physical BC pass runs the single-grid driver itself.** `_fill_dim!` — the
+one function that owns a dimension's fill order — takes the arrays whose low face
+and whose high face lie on the boundary: the single array of a grid in §1, the
+boundary leaves of the per-face lists here. So the forest calls the same
+`_fill_ghost!`, `_source_layer` and `_bc_sign` in the same order, per ascending
+dimension. That is what keeps layer indexing, corner order and mirror signs bitwise
 identical to a single grid — which is what makes the parity test in
 `test/forest_parity.jl` meaningful. Periodic dimensions have empty face lists;
 their wrap is the exchange's business.

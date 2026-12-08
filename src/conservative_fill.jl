@@ -133,6 +133,10 @@ end
 #      cell j is fine cells 2j-1 and 2j; fine cell k lies in coarse cell ⌈k/2⌉, in
 #      the half nearer the origin when k is odd.
 #
+# 1 and 2 are the package's face geometry, shared with the boundary-condition
+# sweeps and defined in boundaries.jl (`_ghost_layers`, `_interior_layer`,
+# `_which_ghost_layer`); only 3 is particular to a coarse–fine face.
+#
 # Across the face (h = 2; dotted cells are ghosts, numbers are layers):
 #
 #     coarse   ┄┄┬───────┬───────┼┄┄┄┄┄┄┄┬┄┄┄┄┄┄┄┐
@@ -157,12 +161,6 @@ end
 #
 # `f.side` is the side of the **coarse** leaf the face is on (-1 low, +1 high); the
 # fine leaf sees the same face on side `-f.side`.
-
-# -- 1 and 2: layer k, counted outward from the face on `side`, as a padded index.
-@inline _ghost_layers(side, h, n) = side == -1 ? (1:h) : ((h + n + 1):(2h + n))
-@inline _interior_layer(side, k, h, n) = side == -1 ? h + k : h + n + 1 - k
-# ... and back: which ghost layer padded index i is.
-@inline _which_ghost_layer(side, i, h, n) = side == -1 ? h + 1 - i : i - h - n
 
 # -- 3: the 2:1 map.
 @inline _fine_pair(j) = (2j - 1, 2j)
