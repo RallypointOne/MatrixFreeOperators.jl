@@ -646,7 +646,7 @@ end
 _extended_coeff(κ::AbstractBlockField, bf::BlockForest) =
     fill_coefficient_ghosts!(copy(κ), bf)
 
-islinear(::Diffusion) = true
+islinear(D::Diffusion) = _linear_grid(D.grid)
 isconstant(::Diffusion) = true
 isdiagonal(::Diffusion) = false
 isselfadjoint(D::Diffusion) = _selfadjoint_grid(D.grid) && eltype(D.κ) <: Real
@@ -708,7 +708,7 @@ function apply_adjoint!(x̄::Field, D::Diffusion, ȳ::Field, g::AbstractGrid, α
     # transpose must scatter cotangents into them for halo_update_adjoint! / the slab
     # reduction to fold across blocks.
     Dc = _conj_op(D)
-    _has_interface(g) || return apply!(x̄, Dc, ȳ, g, α, β)
+    _forward_is_adjoint(g) && return apply!(x̄, Dc, ȳ, g, α, β)
     # The transpose is `adjoint_gather!` split by region (issue #77). Both face
     # averages are symmetric, so every row of the transpose is the forward stencil on
     # a ghost-zeroed ȳ: at an interior cell all neighbour reads are in bounds and the

@@ -76,7 +76,12 @@ a face BC on a [`CartesianGrid`](@ref) and on a [`BlockForest`](@ref) (whose
   face on either side, so `ghost[k]` is the mirror image of `interior[k]` on the low
   and the high face alike. Transverse dimensions span the full padded extent (ghost
   layers of lower dimensions included, already filled, so corners come out as
-  ghost-of-ghost values like the built-in BCs).
+  ghost-of-ghost values like the built-in BCs). Ghost layers of *higher* dimensions
+  are in the views too, and where that face is itself a physical boundary they have
+  not been filled yet in this pass: their values are arbitrary on input
+  (uninitialised on a field's first fill), and whatever `f` writes across them is
+  overwritten when that dimension is filled. So `f` must not throw on arbitrary
+  values there — guard a `sqrt` or a division.
 - `dim` is the face-normal dimension and `side` is `-1` (low) or `+1` (high), so the
   outward normal is `side · e_dim`.
 
@@ -91,10 +96,14 @@ outflow = FunctionBC((g, i, d, s) -> (g .= selectdim(i, d, 1:1)))
 Time-dependent data: the callback has no time argument; close over a `Ref` and
 update it before each fill (`tnow = Ref(0.0); FunctionBC((g, i, d, s) -> … tnow[] …)`).
 
-The callback is arbitrary code, so the BC is **not linear**: it has no adjoint
-(`fold_bc!` throws), no affine lift (`boundary_rhs` treats it as zero), and it runs
-only on the host loops — a packed field on a GPU backend throws. Meant for explicit
-time stepping of nonlinear systems, not for Krylov solves.
+The callback is arbitrary code, so the BC is **not linear**, and neither is any
+ghost-reading operator on a grid that carries one: `islinear` and `isselfadjoint`
+are `false` for the stencil leaves there, so `prepare`, `adjoint` and
+`boundary_rhs` throw rather than treat the fill as a linear map (`fold_bc!` throws
+too — there is no adjoint to fold). `apply!` still works, which is all explicit
+time stepping needs; for a Krylov solve hand over the Jacobian from
+[`linearize`](@ref). It runs only on the host loops — a packed field on a GPU
+backend throws.
 """
 struct FunctionBC{F} <: AbstractBC
     f::F
@@ -106,6 +115,19 @@ end
 # action. Constant-folds: the BC types are grid type parameters.
 _has_interface(g::AbstractGrid) =
     any(pair -> pair[1] isa Interface || pair[2] isa Interface, boundary_conditions(g))
+
+# Whether a BC's homogeneous ghost fill is a linear map of the interior with a
+# declared transpose (`_fold_ghost!`). Defaults to the weaker claim, like the
+# operator traits: a BC that does not opt in makes every ghost-reading operator on
+# its grid nonlinear (see `_linear_grid`), so `prepare`, `adjoint` and
+# `boundary_rhs` throw instead of treating an arbitrary fill as a linear map.
+_linear_bc(::AbstractBC) = false
+_linear_bc(::Periodic) = true
+_linear_bc(::Dirichlet) = true
+_linear_bc(::Neumann) = true
+_linear_bc(::Interface) = true
+
+_linear_bcs(bcs::Tuple) = all(pair -> _linear_bc(pair[1]) && _linear_bc(pair[2]), bcs)
 
 # Sign of the homogeneous ghost fill relative to the mirrored interior cell.
 _bc_sign(::Periodic) = 1
@@ -165,8 +187,8 @@ function _apply_bc_dims!(data, g, ::Val{D}, bcs::Tuple) where {D}
         _fill_ghost!(data, Val(D), h + 1 - k, lo, _source_low(lo, h, n, k))
         _fill_ghost!(data, Val(D), h + n + k, hi, _source_high(hi, h, n, k))
     end
-    _fill_face!(data, Val(D), -1, lo, h, n)
-    _fill_face!(data, Val(D), 1, hi, h, n)
+    _fill_face!(data, Val(D), Val(-1), lo, h, n)
+    _fill_face!(data, Val(D), Val(1), hi, h, n)
     return _apply_bc_dims!(data, g, Val(D + 1), Base.tail(bcs))
 end
 _apply_bc_dims!(data, g, ::Val, ::Tuple{}) = nothing
@@ -179,18 +201,24 @@ _fill_ghost!(data, ::Val, ghost::Int, ::FunctionBC, source::Int) = nothing
 # Whole-face fill hook, run after a dimension's per-layer fills: a no-op for the
 # mirror BCs, the user callback for FunctionBC (see its docstring for the view
 # layout — both views ordered outward from the face).
-_fill_face!(data, ::Val, side::Int, ::AbstractBC, h::Int, n::Int) = nothing
-function _fill_face!(data, ::Val{D}, side::Int, bc::FunctionBC, h::Int, n::Int) where {D}
-    if side == -1
-        ghost = _dimslice(data, Val(D), h:-1:1)
-        inner = _dimslice(data, Val(D), (h + 1):(2h))
-    else
-        ghost = _dimslice(data, Val(D), (h + n + 1):(h + n + h))
-        inner = _dimslice(data, Val(D), (h + n):-1:(n + 1))
-    end
-    bc.f(ghost, inner, D, side)
+_fill_face!(data, ::Val, ::Val, ::AbstractBC, h::Int, n::Int) = nothing
+function _fill_face!(
+    data, dim::Val{D}, side::Val{S}, bc::FunctionBC, h::Int, n::Int
+) where {D,S}
+    (ghost, inner) = _face_views(data, dim, side, h, n)
+    bc.f(ghost, inner, D, S)
     return nothing
 end
+
+# The `(ghost, interior)` layers on one face, both ordered outward from it. The side
+# is a `Val`, not an `Int`, so each method returns one concrete pair of view types:
+# the low side's ghost view and the high side's interior view run on a reversed
+# range, and choosing between them in a runtime branch makes both a `Union` that
+# is boxed on every call (64 B per view, per face, per fill).
+@inline _face_views(data, dim::Val, ::Val{-1}, h::Int, n::Int) =
+    (_dimslice(data, dim, h:-1:1), _dimslice(data, dim, (h + 1):(2h)))
+@inline _face_views(data, dim::Val, ::Val{1}, h::Int, n::Int) =
+    (_dimslice(data, dim, (h + n + 1):(2h + n)), _dimslice(data, dim, (h + n):-1:(n + 1)))
 
 _bc_sign(::FunctionBC) = throw(
     ArgumentError(
@@ -339,7 +367,9 @@ _fill_inhomogeneous_dims!(data, g, ::Val, ::Tuple{}) = nothing
 
 _offset_ghost!(data, ::Val, ghost::Int, ::Periodic, Δ, k::Int) = nothing
 _offset_ghost!(data, ::Val, ghost::Int, ::Interface, Δ, k::Int) = nothing
-_offset_ghost!(data, ::Val, ghost::Int, ::FunctionBC, Δ, k::Int) = nothing
+_offset_ghost!(data, ::Val, ghost::Int, ::FunctionBC, Δ, k::Int) = throw(
+    ArgumentError("FunctionBC is an arbitrary callback: it has no affine lift"),
+)
 function _offset_ghost!(data, dim::Val, ghost::Int, bc::Dirichlet, Δ, k::Int)
     iszero(bc.value) && return nothing
     dst = _dimslice(data, dim, ghost:ghost)

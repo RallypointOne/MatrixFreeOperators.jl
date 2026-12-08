@@ -42,6 +42,15 @@ function total(q, bf, c)
     end
 end
 
+# Flat interior in, forest BC fill, weighted sum over the whole padded storage out,
+# so part of the gradient is carried by the ghost cells the callback writes.
+function ad_function_bc_loss(v, w, bf)
+    u = scalar_field(bf)
+    flat_to_interior!(u, v)
+    apply_bc!(u, bf)
+    return sum(i -> sum(w .* _block_array(u, i)), 1:nleaves(bf))
+end
+
 @testset "FunctionBC" begin
     @testset "views are ordered outward from the face on both sides" begin
         # Record which interior layer the callback mirrors into each ghost layer.
@@ -90,9 +99,84 @@ end
         @test abs(total(ql, bfl, 1) - m1) > 1e-6 * m0
     end
 
+    @testset "the callback fill allocates nothing" begin
+        # Each side must hand the callback concretely typed views: picking them in a
+        # runtime side branch boxes both, on every face of every fill. Measured
+        # behind a function barrier, as in forest_prepare.jl.
+        wall = FunctionBC((g, i, d, s) -> (g .= i))
+        base = CartesianGrid(
+            ((0.0, 1.0), (0.0, 1.0)), (16, 16); halo=(2, 2), bc=((wall, wall), (wall, wall)),
+        )
+        bf = BlockForest(base; blocksize=(8, 8), maxlevel=1)
+        q = BlockField([zeros(SVector{3,Float64}, 12, 12) for _ ∈ 1:nleaves(bf)], bf)
+        fill_allocs(q, bf) = (apply_bc!(q, bf); @allocated apply_bc!(q, bf))
+        bytes = fill_allocs(q, bf)
+        @info "FunctionBC forest fill" bytes
+        @test bytes == 0
+    end
+
+    @testset "reverse-mode AD tapes the callback on a forest" begin
+        # The forest face pass normally runs under an Enzyme rule that swaps the tape
+        # for the declared transpose. A FunctionBC has none, so its fill must step
+        # around that rule: if it does not, reverse mode ends in the fold_bc! throw.
+        nl = FunctionBC((g, i, d, s) -> (g .= i .^ 2 .+ i ./ 2))
+        g = CartesianGrid(
+            ((0.0, 1.0), (0.0, 1.0)), (8, 8); bc=((nl, nl), (Neumann(), Dirichlet())),
+        )
+        bf = BlockForest(g; blocksize=(4, 4), maxlevel=1)
+        MatrixFreeOperators._exchange_schedule(bf)     # pre-warm: the loss reads the cache
+        rng = Random.MersenneTwister(115)
+        v = rand(rng, length(flatten(scalar_field(bf))))
+        w = rand(rng, 6, 6)
+        dv = zero(v)
+        Enzyme.autodiff(
+            Enzyme.set_runtime_activity(Enzyme.Reverse), ad_function_bc_loss, Enzyme.Active,
+            Enzyme.Duplicated(v, dv), Enzyme.Const(w), Enzyme.Const(bf),
+        )
+        ref = fd_gradient(z -> ad_function_bc_loss(z, w, bf), v)
+        @info "FunctionBC forest gradient" maxerr = maximum(abs, dv .- ref)
+        @test dv ≈ ref rtol = 1e-6
+    end
+
     @testset "not linear: no adjoint fold" begin
         tag = FunctionBC((g, i, d, s) -> (g .= i))
         g = CartesianGrid(((0.0, 1.0),), (4,); halo=(1,), bc=((tag, tag),))
         @test_throws ArgumentError fold_bc!(zeros(6), g)
+    end
+
+    @testset "operators over a FunctionBC face stop claiming linearity" begin
+        # A fixed-state inflow on one face: any stencil over it has L(0) ≠ 0, so
+        # nothing that needs a linear map may accept the operator.
+        inflow = FunctionBC((g, i, d, s) -> (g .= one(eltype(g))))
+        bc = ((inflow, Dirichlet()), (Neumann(), Neumann()))
+        g = CartesianGrid(((0.0, 1.0), (0.0, 1.0)), (8, 8); bc)
+        bf = BlockForest(g; blocksize=(4, 4), maxlevel=1)
+        u = scalar_field(g)
+        fill!(u.data, 0.0)
+        @test maximum(abs, interior(apply(laplacian(g), u))) > 0
+
+        # Each ghost-reading leaf declares linearity itself, so each can forget to.
+        leaves = (
+            laplacian(g), derivative(g, 1), gradient(g), divergence(g),
+            diffusion(g, set!(x -> 1.0, scalar_field(g))),
+            advection(g, set!(x -> SVector(1.0, 0.0), vector_field(g))),
+            laplacian(bf),
+        )
+        for L ∈ leaves
+            @info "FunctionBC grid" leaf = nameof(typeof(L)) islinear(L) isselfadjoint(L)
+            @test !islinear(L)
+            @test !isselfadjoint(L)
+            @test_throws ArgumentError adjoint(L)
+        end
+        L = laplacian(g)
+        @test_throws ArgumentError prepare(L)
+        @test_throws ArgumentError boundary_rhs(L, g)
+        @test_throws ArgumentError prepare(laplacian(bf), scalar_field(bf))
+        @test_throws ArgumentError MatrixFreeOperators._check_distributable(L)
+        # The adjoint action called directly must not fall back to the forward sweep.
+        @test_throws ArgumentError apply_adjoint!(similar(u), L, u, g)
+
+        # The Jacobian is the route to Krylov.
+        @test prepare(linearize(L, u), u) isa PreparedOperator
     end
 end

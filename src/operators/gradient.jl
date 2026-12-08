@@ -57,7 +57,7 @@ See also: [`divergence`](@ref), [`laplacian`](@ref).
 """
 gradient(g::AbstractGrid) = Gradient(g)
 
-islinear(::Gradient) = true
+islinear(L::Gradient) = _linear_grid(L.grid)
 isconstant(::Gradient) = true
 shares_exchange(::Gradient) = true
 operator_grid(L::Gradient) = L.grid

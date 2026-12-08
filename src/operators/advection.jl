@@ -88,7 +88,7 @@ function advection(g::BlockForest, velocity::AbstractBlockField)
     return Advection(g, velocity)
 end
 
-islinear(::Advection{<:AbstractGrid,<:AbstractField}) = true
+islinear(L::Advection{<:AbstractGrid,<:AbstractField}) = _linear_grid(L.grid)
 islinear(::Advection{<:AbstractGrid,SelfAdvection}) = false
 isconstant(::Advection{<:AbstractGrid,<:AbstractField}) = true
 isconstant(::Advection{<:AbstractGrid,SelfAdvection}) = false

@@ -50,7 +50,26 @@ isselfadjoint(::AbstractOperator) = false
 # The extra condition a stencil leaf's self-adjointness claim needs on a composite
 # grid: same-level halo copies couple both neighbors symmetrically, coarse–fine
 # interpolation does not — so even the Laplacian loses it on a refined forest.
-_selfadjoint_grid(g::AbstractGrid) = _uniform_grid(g)
+# It also needs `_linear_grid`: a self-adjoint leaf's adjoint IS its forward sweep,
+# which would run a FunctionBC callback instead of reaching the `fold_bc!` throw.
+_selfadjoint_grid(g::AbstractGrid) = _uniform_grid(g) && _linear_grid(g)
+
+# The condition a ghost-reading leaf's linearity claim needs from its grid: every
+# physical face fills its ghosts linearly. A `FunctionBC` face runs an arbitrary
+# callback inside `apply_bc!`, so a stencil over it is neither linear nor affine
+# with a known lift — the leaf must stop claiming `islinear`, or `prepare`,
+# `adjoint` and `boundary_rhs` would accept it and return wrong answers. Pointwise
+# leaves read no ghosts and stay linear on any grid. Constant-folds: the BC types
+# are type parameters of the grid.
+_linear_grid(g::AbstractGrid) = _linear_bcs(boundary_conditions(g))
+_linear_grid(g::BlockForest) = _linear_bcs(g.bc)
+
+# Whether a symmetric stencil leaf may run its forward sweep as its adjoint action
+# on grid `g`: every face must be a physical BC with a linear fill. Interface
+# ghosts are external inputs that need the mechanical transpose, and a FunctionBC
+# face has no transpose at all — the gather path it falls through to ends in the
+# `fold_bc!` throw, which is the point.
+_forward_is_adjoint(g::AbstractGrid) = !_has_interface(g) && _linear_grid(g)
 
 # No coarse–fine faces: any single grid, a forest whose leaves share one level.
 # Queried live — a regrid can flip it, and stencil leaves hold only the grid.

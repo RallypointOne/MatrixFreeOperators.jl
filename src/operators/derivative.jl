@@ -80,7 +80,7 @@ function derivative(g::AbstractGrid, dim::Integer; order::Integer=1)
     return Derivative(g, Int(dim), Int(order))
 end
 
-islinear(::Derivative) = true
+islinear(L::Derivative) = _linear_grid(L.grid)
 isconstant(::Derivative) = true
 isselfadjoint(L::Derivative) = L.order == 2 && _selfadjoint_grid(L.grid)
 shares_exchange(::Derivative) = true
@@ -107,7 +107,7 @@ end
 function apply_adjoint!(x̄::Field, L::Derivative, ȳ::Field, g::AbstractGrid, α, β)
     # order 2 is self-adjoint only on an all-physical-BC grid — a forest leaf's
     # Interface ghosts need the mechanical transpose (see the Laplacian adjoint).
-    L.order == 2 && !_has_interface(g) && return apply!(x̄, L, ȳ, g, α, β)
+    L.order == 2 && _forward_is_adjoint(g) && return apply!(x̄, L, ȳ, g, α, β)
     inv_h = _inv_spacing(g)[L.dim]
     gather = let dim = L.dim, order = L.order, inv_h = inv_h
         (u, J) -> _deriv_adjoint_gather(u, J, dim, order, inv_h)

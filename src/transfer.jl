@@ -619,8 +619,18 @@ end
 _run_bc!(x::AbstractBlockField, g::BlockForest, sched::ExchangeSchedule) =
     _run_bc_host!(x, g, sched)
 
-_run_bc_host!(x::AbstractBlockField, g::BlockForest, sched::ExchangeSchedule) =
-    _bc_storage!(_storage(x), _layout(x), g.bc, sched.bcfaces, g.halo, g.blocksize)
+# `_bc_storage!` is the Enzyme rule seam, and its rule replaces the tape with the
+# declared transpose — sound only while every BC has one. A FunctionBC does not, so
+# its fill goes straight to the sweep underneath the seam and Enzyme tapes the
+# callback, as it does on a single grid. The choice is made on the BC types, so it
+# compiles away and the built-in BCs keep the rule.
+function _run_bc_host!(x::AbstractBlockField, g::BlockForest, sched::ExchangeSchedule)
+    (store, lay) = (_storage(x), _layout(x))
+    _linear_bcs(g.bc) || return _fill_bcfaces_dims!(
+        store, lay, g.bc, sched.bcfaces, g.halo, g.blocksize, Val(1)
+    )
+    return _bc_storage!(store, lay, g.bc, sched.bcfaces, g.halo, g.blocksize)
+end
 
 """
     _bc_storage!(store, lay::BlockLayout, bcs, faces, halo, sz)
@@ -628,7 +638,9 @@ _run_bc_host!(x::AbstractBlockField, g::BlockForest, sched::ExchangeSchedule) =
 Forest physical-BC ghost fill over raw block storage — the Enzyme rule seam for the
 face pass, split out of the field struct for the same Julia 1.12 reason as
 [`_exchange_storage!`](@ref). The grid arrives as its already-separated isbits
-pieces (`bcs`, `halo`, `sz`) plus the per-generation face lists.
+pieces (`bcs`, `halo`, `sz`) plus the per-generation face lists. Reached only when
+every BC is linear (`_linear_bcs`): the rule's reverse pass is the transpose, which
+a [`FunctionBC`](@ref) does not have.
 """
 function _bc_storage!(store, lay::BlockLayout, bcs::Tuple, faces::Tuple, halo::Tuple, sz::Tuple)
     _fill_bcfaces_dims!(store, lay, bcs, faces, halo, sz, Val(1))
@@ -654,10 +666,10 @@ function _fill_bcfaces_dims!(
         end
     end
     for i in flo
-        _fill_face!(_leaf_array(store, lay, i), Val(D), -1, lo, h, n)
+        _fill_face!(_leaf_array(store, lay, i), Val(D), Val(-1), lo, h, n)
     end
     for i in fhi
-        _fill_face!(_leaf_array(store, lay, i), Val(D), 1, hi, h, n)
+        _fill_face!(_leaf_array(store, lay, i), Val(D), Val(1), hi, h, n)
     end
     return _fill_bcfaces_dims!(
         store, lay, Base.tail(bcs), Base.tail(faces), Base.tail(halo), Base.tail(sz), Val(D + 1)
@@ -676,6 +688,11 @@ reverse order `N:1`, transposing the fill. Runs after the per-leaf adjoint gathe
 """
 function fold_bc!(x̄::AbstractBlockField, g::BlockForest)
     _require_current(x̄)
+    # Before the seam, so the Enzyme rule on `_bc_storage_adjoint!` never runs over
+    # a BC without a transpose.
+    _linear_bcs(g.bc) || throw(
+        ArgumentError("FunctionBC is an arbitrary callback: it has no adjoint to fold"),
+    )
     sched = _exchange_schedule(g)
     _bc_storage_adjoint!(_storage(x̄), _layout(x̄), g.bc, sched.bcfaces, g.halo, g.blocksize)
     return x̄

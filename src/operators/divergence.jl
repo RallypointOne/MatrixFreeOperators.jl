@@ -56,7 +56,7 @@ See also: [`diffusion`](@ref), [`gradient`](@ref), [`scaling`](@ref).
 """
 divergence(g::AbstractGrid) = Divergence(g)
 
-islinear(::Divergence) = true
+islinear(L::Divergence) = _linear_grid(L.grid)
 isconstant(::Divergence) = true
 shares_exchange(::Divergence) = true
 operator_grid(L::Divergence) = L.grid
