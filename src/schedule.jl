@@ -160,6 +160,7 @@ struct ExchangeSchedule{N,T}
     restrict_terms::Vector{SlabTerm{N,T}}
     cfflux::Vector{CFFluxDescriptor{N}}
     bcfaces::NTuple{N,NTuple{2,Vector{Int}}}
+    cf_skipped::Bool                         # refined forest, halo ≠ 1: no default C/F fills
     generation::Int
 end
 
@@ -167,8 +168,44 @@ end
 # already bumps it to ≥ 1), so the first _exchange_schedule fetch always builds.
 _empty_schedule(::Val{N}, ::Type{T}) where {N,T} = ExchangeSchedule{N,T}(
     CopyDescriptor{N}[], GhostFill{N}[], SlabTerm{N,T}[], GhostFill{N}[], SlabTerm{N,T}[],
-    CFFluxDescriptor{N}[], ntuple(_ -> (Int[], Int[]), Val(N)), -1,
+    CFFluxDescriptor{N}[], ntuple(_ -> (Int[], Int[]), Val(N)), false, -1,
 )
+
+#--------------------------------------------------------------------------------# Conservative (hyperbolic) coarse–fine schedule
+
+"""
+    _CFFace{N}
+
+One (coarse face × abutting fine leaf) pair of a 2:1 refinement interface, seen from
+both sides: `coarse`/`fine` are leaf indices, `d` the face-normal dimension, `side`
+the side of the **coarse** leaf the face lies on (`-1` low, `+1` high; the fine leaf
+sees it on `-side`), and `quadrant` the fine leaf's child bits within the coarse leaf's
+extent (`coords .& 1`). Isbits. The same record drives the conservative ghost fill in
+both directions ([`ConservativeLimited`](@ref)) and the flux register.
+"""
+struct _CFFace{N}
+    coarse::Int
+    fine::Int
+    d::Int
+    side::Int
+    quadrant::NTuple{N,Int}
+end
+
+"""
+    ConservativeSchedule{N}
+
+Coarse–fine face list for the conservative, slope-limited ghost fill and the flux
+register: one [`_CFFace`](@ref) per (coarse face × abutting fine leaf), in Morton
+order of the coarse leaf. Built lazily per regrid generation and cached on the
+forest next to the [`ExchangeSchedule`](@ref), whose same-level `copies` and
+physical `bcfaces` it reuses rather than duplicating.
+"""
+struct ConservativeSchedule{N}
+    faces::Vector{_CFFace{N}}
+    generation::Int
+end
+
+_empty_conservative_schedule(::Val{N}) where {N} = ConservativeSchedule{N}(_CFFace{N}[], -1)
 
 #--------------------------------------------------------------------------------# Device schedule (flattened descriptor SoA)
 
