@@ -44,7 +44,7 @@ function FluxRegister(bf::BlockForest{N}, ::Type{E}) where {N,E}
     slot = zeros(Int, nleaves(bf), N, 2)
     buffers = Array{E,N}[]
     function claim!(i, d, side)
-        s = side == -1 ? 1 : 2
+        s = _side_slot(side)
         slot[i, d, s] == 0 || return nothing
         push!(buffers, zeros(E, ntuple(t -> t == d ? 1 : n[t], Val(N))))
         slot[i, d, s] = length(buffers)
@@ -80,9 +80,9 @@ a multi-stage scheme deposits with its weight. Returns immediately for a face th
 not a coarse–fine face, so a sweep can call it on every boundary face unconditionally.
 """
 function store_flux!(reg::FluxRegister, i::Integer, d::Integer, side::Integer, F; weight=1)
-    k = @inbounds reg.slot[i, d, side == -1 ? 1 : 2]
-    k == 0 && return reg
     _require_current(reg)
+    k = reg.slot[i, d, _side_slot(side)]
+    k == 0 && return reg
     buf = reg.buffers[k]
     size(F) == size(buf) || throw(
         DimensionMismatch("face flux has size $(size(F)), the register face expects $(size(buf))"),
@@ -106,31 +106,73 @@ function reflux!(u::AbstractBlockField, reg::FluxRegister{N}, dt) where {N}
     u.grid === reg.grid || throw(ArgumentError("field and FluxRegister are on different forests"))
     bf = reg.grid
     (h, n) = (bf.halo, bf.blocksize)
-    keys = bf.forest.leaves
     for f ∈ reg.faces
         C = _block_array(u, f.coarse)
-        FC = reg.buffers[reg.slot[f.coarse, f.d, f.side == -1 ? 1 : 2]]
-        Ff = reg.buffers[reg.slot[f.fine, f.d, f.side == -1 ? 2 : 1]]
-        Δ = _leaf_spacing(bf, keys[f.coarse].level)[f.d]
+        FC = reg.buffers[reg.slot[f.coarse, f.d, _side_slot(f.side)]]
+        Ff = reg.buffers[reg.slot[f.fine, f.d, _side_slot(-f.side)]]   # the fine leaf sees -side
+        Δ = _leaf_spacing(bf, bf.forest.leaves[f.coarse].level)[f.d]
         w = f.side * dt / Δ
-        layer = f.side == -1 ? h[f.d] + 1 : h[f.d] + n[f.d]
-        tbox = ntuple(Val(N)) do t
-            t == f.d ? (1:1) : (f.quadrant[t] * (n[t] >> 1) + 1):((f.quadrant[t] + 1) * (n[t] >> 1))
-        end
-        cube = CartesianIndices(ntuple(t -> t == f.d ? (0:0) : (0:1), Val(N)))
-        @inbounds for J ∈ CartesianIndices(tbox)       # coarse face cell, register indexing
-            base = CartesianIndex(
-                ntuple(t -> t == f.d ? 1 : 2 * (J[t] - f.quadrant[t] * (n[t] >> 1)) - 1, Val(N))
-            )
+        @inbounds for J ∈ _cf_face_cells(f, n)
             s = zero(eltype(Ff))
-            for o ∈ cube
-                s += Ff[base + o]
+            for K ∈ _cf_fine_faces(f, J, n)
+                s += Ff[K]
             end
             Fbar = s / (1 << (N - 1))
-            I = CartesianIndex(ntuple(t -> t == f.d ? layer : h[t] + J[t], Val(N)))
-            C[I] += w * (FC[J] - Fbar)
+            C[_cf_coarse_cell(f, J, h, n)] += w * (FC[J] - Fbar)
         end
     end
     foreach(b -> fill!(b, zero(eltype(b))), reg.buffers)
     return u
+end
+
+#--------------------------------------------------------------------------------# Face geometry
+# A register buffer is indexed like its face: 1 along the normal `f.d`, the leaf's
+# interior numbering 1:n along the face. A fine leaf covers half of the coarse face,
+# starting `_cf_shift` coarse cells in (diagram in conservative_fill.jl):
+#
+#     coarse face   │   1   │   2   │   3   │   4   │   5   │   6   │   7   │   8   │
+#     fine face, quadrant 1 (shift 4)               │ 1 │ 2 │ 3 │ 4 │ 5 │ 6 │ 7 │ 8 │
+#
+# With n = 8 and quadrant 1, coarse face cell 6 lies over fine face cells 3:4.
+
+# Third index of `reg.slot` for a leaf's low / high face.
+@inline _side_slot(side) = side == -1 ? 1 : 2
+
+# The coarse face cells the fine leaf of `f` covers, in the coarse buffer's indexing.
+function _cf_face_cells(f::_CFFace{N}, n::NTuple{N,Int}) where {N}
+    return CartesianIndices(
+        ntuple(Val(N)) do t
+            if t == f.d
+                1:1
+            else
+                first_cell = _cf_shift(f, t, n) + 1
+                first_cell:(first_cell + (n[t] >> 1) - 1)
+            end
+        end,
+    )
+end
+
+# The 2ᴺ⁻¹ fine face cells over coarse face cell J, in the fine buffer's indexing.
+@inline function _cf_fine_faces(
+    f::_CFFace{N}, J::CartesianIndex{N}, n::NTuple{N,Int}
+) where {N}
+    return CartesianIndices(
+        ntuple(Val(N)) do t
+            if t == f.d
+                1:1
+            else
+                (a, b) = _fine_pair(J[t] - _cf_shift(f, t, n))
+                a:b
+            end
+        end,
+    )
+end
+
+# The coarse leaf's interior cell behind coarse face cell J, in padded indexing.
+@inline function _cf_coarse_cell(
+    f::_CFFace{N}, J::CartesianIndex{N}, h::NTuple{N,Int}, n::NTuple{N,Int}
+) where {N}
+    return CartesianIndex(
+        ntuple(t -> t == f.d ? _interior_layer(f.side, 1, h[t], n[t]) : h[t] + J[t], Val(N))
+    )
 end
