@@ -1,18 +1,13 @@
 #--------------------------------------------------------------------------------# Inter-block halo exchange
 
 # Slab geometry of a same-level face copy along a dimension (h = halo width, n =
-# interior count per block, both for that dimension). The copy reuses the periodic
-# source indices: this block's low-ghost slab [1:h] mirrors the neighbor's
-# high-interior slab [n+1:n+h], and the high-ghost slab [h+n+1:2h+n] mirrors the
-# neighbor's low-interior slab [h+1:2h]. Build-time only — the schedule stores the
-# resolved ranges, so the hot path never recomputes this.
-@inline function _face_slabs(side::Int, h::Int, n::Int)
-    if side == -1
-        return (1:h, (n + 1):(n + h))                  # (this ghost, neighbor source)
-    else
-        return ((h + n + 1):(2h + n), (h + 1):(2h))
-    end
-end
+# interior count per block, both for that dimension): `(this ghost, neighbor source)`.
+# The copy is the periodic wrap between two blocks — this block's ghost layers on
+# `side` take the neighbor's interior layers nearest its opposite face (see "Face
+# geometry" in boundaries.jl). Build-time only — the schedule stores the resolved
+# ranges, so the hot path never recomputes this.
+@inline _face_slabs(side::Int, h::Int, n::Int) =
+    (_ghost_layers(side, h, n), _interior_layers(-side, h, n))
 
 # Full padded box for a same-level face slab: range `r` along dim `d`, the full
 # padded extent transversely (matching the retired `_dimslice` Colon). The corner
@@ -596,9 +591,13 @@ end
 #--------------------------------------------------------------------------------# Forest-level physical-BC passes
 
 # Physical-BC ghost work on a forest, driven by the schedule's bcfaces lists
-# instead of per-leaf grid BCs (leaf grids are all-Interface). Reusing the
-# single-grid per-face primitives (_fill_ghost!/_fold_ghost!/_offset_ghost!) keeps
-# layer indexing, corner ordering, and signs identical to the single-grid sweeps.
+# instead of per-leaf grid BCs (leaf grids are all-Interface). The fill and the fold
+# run the single-grid per-dimension drivers (`_fill_dim!`/`_fold_dim!`) over the
+# boundary leaves' arrays, so layer indexing, order within a dimension, corner
+# ordering and signs are the single-grid sweeps' by construction.
+
+# The padded arrays of the leaves in one face list.
+_leaf_arrays(store, lay::BlockLayout, leaves) = (_leaf_array(store, lay, i) for i ∈ leaves)
 
 """
     apply_bc!(x::AbstractBlockField, g::BlockForest) -> x
@@ -619,8 +618,18 @@ end
 _run_bc!(x::AbstractBlockField, g::BlockForest, sched::ExchangeSchedule) =
     _run_bc_host!(x, g, sched)
 
-_run_bc_host!(x::AbstractBlockField, g::BlockForest, sched::ExchangeSchedule) =
-    _bc_storage!(_storage(x), _layout(x), g.bc, sched.bcfaces, g.halo, g.blocksize)
+# `_bc_storage!` is the Enzyme rule seam, and its rule replaces the tape with the
+# declared transpose — sound only while every BC has one. A FunctionBC does not, so
+# its fill goes straight to the sweep underneath the seam and Enzyme tapes the
+# callback, as it does on a single grid. The choice is made on the BC types, so it
+# compiles away and the built-in BCs keep the rule.
+function _run_bc_host!(x::AbstractBlockField, g::BlockForest, sched::ExchangeSchedule)
+    (store, lay) = (_storage(x), _layout(x))
+    _linear_bcs(g.bc) || return _fill_bcfaces_dims!(
+        store, lay, g.bc, sched.bcfaces, g.halo, g.blocksize, Val(1)
+    )
+    return _bc_storage!(store, lay, g.bc, sched.bcfaces, g.halo, g.blocksize)
+end
 
 """
     _bc_storage!(store, lay::BlockLayout, bcs, faces, halo, sz)
@@ -628,7 +637,9 @@ _run_bc_host!(x::AbstractBlockField, g::BlockForest, sched::ExchangeSchedule) =
 Forest physical-BC ghost fill over raw block storage — the Enzyme rule seam for the
 face pass, split out of the field struct for the same Julia 1.12 reason as
 [`_exchange_storage!`](@ref). The grid arrives as its already-separated isbits
-pieces (`bcs`, `halo`, `sz`) plus the per-generation face lists.
+pieces (`bcs`, `halo`, `sz`) plus the per-generation face lists. Reached only when
+every BC is linear (`_linear_bcs`): the rule's reverse pass is the transpose, which
+a [`FunctionBC`](@ref) does not have.
 """
 function _bc_storage!(store, lay::BlockLayout, bcs::Tuple, faces::Tuple, halo::Tuple, sz::Tuple)
     _fill_bcfaces_dims!(store, lay, bcs, faces, halo, sz, Val(1))
@@ -638,21 +649,11 @@ end
 function _fill_bcfaces_dims!(
     store, lay::BlockLayout, bcs::Tuple, faces::Tuple, halo::Tuple, sz::Tuple, ::Val{D}
 ) where {D}
-    lo, hi = first(bcs)
-    flo, fhi = first(faces)
-    h, n = first(halo), first(sz)
-    for k in 1:h
-        for i in flo
-            _fill_ghost!(
-                _leaf_array(store, lay, i), Val(D), h + 1 - k, lo, _source_low(lo, h, n, k)
-            )
-        end
-        for i in fhi
-            _fill_ghost!(
-                _leaf_array(store, lay, i), Val(D), h + n + k, hi, _source_high(hi, h, n, k)
-            )
-        end
-    end
+    (flo, fhi) = first(faces)
+    _fill_dim!(
+        _leaf_arrays(store, lay, flo), _leaf_arrays(store, lay, fhi),
+        Val(D), first(bcs), first(halo), first(sz),
+    )
     return _fill_bcfaces_dims!(
         store, lay, Base.tail(bcs), Base.tail(faces), Base.tail(halo), Base.tail(sz), Val(D + 1)
     )
@@ -670,6 +671,11 @@ reverse order `N:1`, transposing the fill. Runs after the per-leaf adjoint gathe
 """
 function fold_bc!(x̄::AbstractBlockField, g::BlockForest)
     _require_current(x̄)
+    # Before the seam, so the Enzyme rule on `_bc_storage_adjoint!` never runs over
+    # a BC without a transpose.
+    _linear_bcs(g.bc) || throw(
+        ArgumentError("FunctionBC is an arbitrary callback: it has no adjoint to fold"),
+    )
     sched = _exchange_schedule(g)
     _bc_storage_adjoint!(_storage(x̄), _layout(x̄), g.bc, sched.bcfaces, g.halo, g.blocksize)
     return x̄
@@ -694,21 +700,11 @@ function _fold_bcfaces_dims!(
     _fold_bcfaces_dims!(
         store, lay, Base.tail(bcs), Base.tail(faces), Base.tail(halo), Base.tail(sz), Val(D + 1)
     )
-    lo, hi = first(bcs)
-    flo, fhi = first(faces)
-    h, n = first(halo), first(sz)
-    for k in 1:h
-        for i in flo
-            _fold_ghost!(
-                _leaf_array(store, lay, i), Val(D), h + 1 - k, lo, _source_low(lo, h, n, k)
-            )
-        end
-        for i in fhi
-            _fold_ghost!(
-                _leaf_array(store, lay, i), Val(D), h + n + k, hi, _source_high(hi, h, n, k)
-            )
-        end
-    end
+    (flo, fhi) = first(faces)
+    _fold_dim!(
+        _leaf_arrays(store, lay, flo), _leaf_arrays(store, lay, fhi),
+        Val(D), first(bcs), first(halo), first(sz),
+    )
     return nothing
 end
 _fold_bcfaces_dims!(_, ::BlockLayout, ::Tuple{}, ::Tuple{}, ::Tuple{}, ::Tuple{}, ::Val) =
@@ -735,11 +731,11 @@ function _offset_bcfaces_dims!(
     for k in 1:h
         for i in flo
             Δ = _leaf_spacing(bf, keys[i].level)[D]
-            _offset_ghost!(_block_array(z, i), Val(D), h + 1 - k, lo, Δ, k)
+            _offset_ghost!(_block_array(z, i), Val(D), _ghost_layer(-1, k, h, n), lo, Δ, k)
         end
         for i in fhi
             Δ = _leaf_spacing(bf, keys[i].level)[D]
-            _offset_ghost!(_block_array(z, i), Val(D), h + n + k, hi, Δ, k)
+            _offset_ghost!(_block_array(z, i), Val(D), _ghost_layer(1, k, h, n), hi, Δ, k)
         end
     end
     return _offset_bcfaces_dims!(z, bf, Base.tail(bcs), Base.tail(faces), Val(D + 1))

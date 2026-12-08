@@ -26,6 +26,12 @@ operator, let alone a coefficient field, so a coefficient's cotangent never flow
 through here. Gradients w.r.t. `ScalingOp`/`Advection` coefficient fields keep
 taping exactly as before.
 
+The one boundary condition that is *not* such a map, `FunctionBC`, never reaches
+`_bc_storage!`: its callback is arbitrary code, possibly nonlinear and closing over
+parameters, with no transpose to substitute. The forest face pass calls the sweep
+underneath the seam for it (`_run_bc_host!`), so the callback is taped like any
+other user code.
+
 Two implementation constraints, both learned the hard way and both load-bearing:
 
   * **Raw storage, never a field.** From Julia 1.12 a custom-rule argument may not

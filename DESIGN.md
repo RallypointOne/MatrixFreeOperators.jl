@@ -888,6 +888,22 @@ pre-built.
     only. The coarse–fine face list (`ConservativeSchedule`, one record per coarse
     face × abutting fine leaf) is cached per generation on the forest beside the
     exchange schedule, whose copies and BC face lists it reuses.
+  - **Built (`FunctionBC`):** a callback face BC, `f(ghost, interior, dim, side)`,
+    called once per (face, block) after the dimension's per-layer mirror fills, on
+    both single grids and the forest face pass. Both views are ordered outward from
+    the face so one callback serves the low and high side. It is the escape hatch
+    for nonlinear physical BCs (reflecting walls, state-dependent inflow,
+    extrapolation outflow): no adjoint (`fold_bc!` throws), no affine lift, host
+    loops only. Linearity is a per-BC trait defaulting to the weaker claim
+    (`_linear_bc`), and the ghost-reading leaves fold it into `islinear` /
+    `isselfadjoint` through `_linear_grid` — so on a grid with a `FunctionBC` face
+    `prepare`, `adjoint` and `boundary_rhs` throw, and `linearize` is the route to
+    Krylov. Time enters by closing over a `Ref`, not through `apply_bc!` — a time
+    argument would have to thread through every leaf's `apply!` to reach it. Under
+    AD the callback is always taped, never ruled: the single-grid fill has no rule,
+    and the forest face pass steps underneath the `_bc_storage!` seam when a BC is
+    not linear, because that rule's reverse pass is a transpose a callback does
+    not have.
   - **Built (AMR driver, #13):** a single atomic **`regrid!(u, more...; refine,
     coarsen)`** — per-block criteria evaluated on a live field (each criterion
     receives the leaf as a `Field`; per-block marking is the native granularity),

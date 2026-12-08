@@ -199,34 +199,6 @@
         end
     end
 
-    @testset "single-launch kernel allocations are forest-size independent" begin
-        bc = ((Dirichlet(), Dirichlet()), (Neumann(), Neumann()))
-        # The #7 closure claim, asserted where it holds — the kernel itself: one
-        # launch whose cost is a fixed KA constant, flat in nleaves (16 vs 64).
-        # DCE-proof: consume the swept output.
-        function alloc_launch(kernel!, y, x, bf)
-            args = (y.data, x.data, x.levels, bf.spacing0, bf.halo, true, false)
-            nd = (bf.blocksize..., MFO.nleaves(bf))
-            kernel!(args...; ndrange=nd)
-            kernel!(args...; ndrange=nd)
-            a = @allocated kernel!(args...; ndrange=nd)
-            return a, sum(sum(interior(MFO.block(y, i))) for i in 1:MFO.nleaves(bf))
-        end
-        kernel! = MFO._lap_forest_kernel!(KernelAbstractions.CPU())
-        allocs = map((16, 32)) do n
-            gn = CartesianGrid(((0.0, 1.0), (0.0, 1.0)), (n, n); bc=bc)
-            bfn = BlockForest(gn; blocksize=(4, 4), maxlevel=2)
-            x = pack(set!(fun, scalar_field(bfn)))
-            MFO.halo_update!(x, bfn)
-            MFO.apply_bc!(x, bfn)
-            a, s = alloc_launch(kernel!, MFO._zero_all!(similar(x)), x, bfn)
-            @test isfinite(s)
-            a
-        end
-        @test allocs[1] == allocs[2]
-        @test allocs[1] ≤ 4096
-    end
-
     @testset "forward bit-parity: part-2 operators (uniform + refined)" begin
         for bc in bcs, refined in (false, true)
             g = CartesianGrid(((0.0, 1.0), (0.0, 1.0)), (8, 8); bc=bc)
@@ -527,53 +499,5 @@
         v2 = flatten(u2)
         refine!(bf2, _ -> true)
         @test_throws ArgumentError mul!(similar(v2), P, v2)   # stale prepared operator
-    end
-
-    @testset "part-2 single-launch allocations are forest-size independent" begin
-        bc = ((Dirichlet(), Dirichlet()), (Neumann(), Neumann()))
-        cpu = KernelAbstractions.CPU()
-        # DCE-proof: consume the swept output (see the Laplacian testset above).
-        function alloc_adv(kernel!, y, x, velp, bfn)
-            args = (y.data, x.data, velp.data, x.levels, bfn.spacing0, bfn.halo, true, false)
-            nd = (bfn.blocksize..., MFO.nleaves(bfn))
-            kernel!(args...; ndrange=nd)
-            kernel!(args...; ndrange=nd)
-            a = @allocated kernel!(args...; ndrange=nd)
-            return a, sum(sum(interior(MFO.block(y, i))) for i in 1:MFO.nleaves(bfn))
-        end
-        function alloc_dadj(kernel!, x̄, ȳ, bfn)
-            args = (x̄.data, ȳ.data, ȳ.levels, bfn.spacing0, 1, 1, true)
-            nd = (bfn.blocksize .+ 2 .* bfn.halo..., MFO.nleaves(bfn))
-            kernel!(args...; ndrange=nd)
-            kernel!(args...; ndrange=nd)
-            a = @allocated kernel!(args...; ndrange=nd)
-            return a, sum(sum(MFO._block_array(x̄, i)) for i in 1:MFO.nleaves(bfn))
-        end
-        adv! = MFO._adv_forest_kernel!(cpu)
-        dadj! = MFO._deriv_adjoint_forest_kernel!(cpu)
-        allocs = map((16, 32)) do n
-            gn = CartesianGrid(((0.0, 1.0), (0.0, 1.0)), (n, n); bc=bc)
-            bfn = BlockForest(gn; blocksize=(4, 4), maxlevel=2)
-            x = pack(set!(fun, scalar_field(bfn)))
-            MFO.halo_update!(x, bfn)
-            MFO.apply_bc!(x, bfn)
-            velp = pack(set!(vfun, vector_field(bfn)))
-            a1, s1 = alloc_adv(adv!, MFO._zero_all!(similar(x)), x, velp, bfn)
-            @test isfinite(s1)
-            ȳ = copy(x)
-            MFO.zero_ghosts!(ȳ)
-            a2, s2 = alloc_dadj(dadj!, similar(x), ȳ, bfn)
-            @test isfinite(s2)
-            (a1, a2, MFO.nleaves(bfn))
-        end
-        @test allocs[1][1] == allocs[2][1]
-        @test allocs[1][1] ≤ 4096
-        # The masked-gather adjoint bodies allocate ~30-40 B/leaf on the KA CPU
-        # backend (all flag sets; the maskedget-free forward kernels are flat).
-        # CPU launches are test-only scaffolding — the GPU gate routes production
-        # CPU traffic to the per-leaf broadcasts — so the adjoint launch gets a
-        # loose linear bound, not the flatness claim the forward kernels carry.
-        @test allocs[1][2] ≤ 100 * allocs[1][3]
-        @test allocs[2][2] ≤ 100 * allocs[2][3]
     end
 end

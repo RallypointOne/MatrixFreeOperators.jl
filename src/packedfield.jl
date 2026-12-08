@@ -100,7 +100,7 @@ end
 # same execution-mode-per-backend rule as the kernel sweeps). Exact axpby
 # contract of the per-leaf primitive, including β = 0 never reading v.
 function flat_to_interior!(f::PackedBlockField, v::AbstractVector)
-    KernelAbstractions.get_backend(f.data) isa KernelAbstractions.GPU ||
+    _host_backend(KernelAbstractions.get_backend(f.data)) &&
         return _flat_to_interior_leaves!(f, v)
     _require_current(f)
     dims = (f.grid.blocksize..., nleaves(f.grid))
@@ -111,7 +111,7 @@ end
 function interior_to_flat!(
     v::AbstractVector, f::PackedBlockField, α::Number=true, β::Number=false
 )
-    KernelAbstractions.get_backend(f.data) isa KernelAbstractions.GPU ||
+    _host_backend(KernelAbstractions.get_backend(f.data)) &&
         return _interior_to_flat_leaves!(v, f, α, β)
     _require_current(f)
     dims = (f.grid.blocksize..., nleaves(f.grid))

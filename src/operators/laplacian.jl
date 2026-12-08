@@ -92,7 +92,7 @@ See also: [`gradient`](@ref), [`divergence`](@ref), [`laplacian_stencil`](@ref).
 """
 laplacian(g::AbstractGrid) = Laplacian(g)
 
-islinear(::Laplacian) = true
+islinear(L::Laplacian) = _linear_grid(L.grid)
 isconstant(::Laplacian) = true
 isselfadjoint(L::Laplacian) = _selfadjoint_grid(L.grid)
 shares_exchange(::Laplacian) = true
@@ -133,7 +133,7 @@ function apply_adjoint!(x̄::Field, L::Laplacian, ȳ::Field, g::AbstractGrid, α
     # map symmetric, so the forward action IS the adjoint. A forest leaf's
     # Interface ghosts are external inputs: the mechanical transpose must scatter
     # cotangents into them for halo_update_adjoint! to fold across blocks.
-    _has_interface(g) || return apply!(x̄, L, ȳ, g, α, β)
+    _forward_is_adjoint(g) && return apply!(x̄, L, ȳ, g, α, β)
     inv_h2 = _inv_spacing2(g)
     gather = let inv_h2 = inv_h2
         (u, J) -> _lap_adjoint_gather(u, J, inv_h2)

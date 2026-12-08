@@ -46,7 +46,7 @@ function _forest_sweep!(
     backend = KernelAbstractions.get_backend(g)
     # Broadcast fusion beats KA CPU codegen for this stencil (~1.6× measured); the
     # single launch pays only where per-leaf launches are the cost (GPU backends).
-    backend isa KernelAbstractions.GPU || return _forest_sweep_leaves!(y, L, x, g, α, β)
+    _host_backend(backend) && return _forest_sweep_leaves!(y, L, x, g, α, β)
     kernel! = _lap_forest_kernel!(backend)
     kernel!(
         y.data, x.data, x.levels, g.spacing0, g.halo, α, β;
@@ -70,7 +70,7 @@ function _forest_sweep!(
     y::PackedBlockField, L::Derivative, x::PackedBlockField, g::BlockForest, α, β
 )
     backend = KernelAbstractions.get_backend(g)
-    backend isa KernelAbstractions.GPU || return _forest_sweep_leaves!(y, L, x, g, α, β)
+    _host_backend(backend) && return _forest_sweep_leaves!(y, L, x, g, α, β)
     kernel! = _deriv_forest_kernel!(backend)
     kernel!(
         y.data, x.data, x.levels, g.spacing0, g.halo, L.dim, L.order, α, β;
@@ -93,7 +93,7 @@ function _forest_sweep!(
     y::PackedBlockField, L::Gradient, x::PackedBlockField, g::BlockForest, α, β
 )
     backend = KernelAbstractions.get_backend(g)
-    backend isa KernelAbstractions.GPU || return _forest_sweep_leaves!(y, L, x, g, α, β)
+    _host_backend(backend) && return _forest_sweep_leaves!(y, L, x, g, α, β)
     kernel! = _grad_forest_kernel!(backend)
     kernel!(
         y.data, x.data, x.levels, g.spacing0, g.halo, α, β;
@@ -115,7 +115,7 @@ function _forest_sweep!(
     y::PackedBlockField, L::Divergence, x::PackedBlockField, g::BlockForest, α, β
 )
     backend = KernelAbstractions.get_backend(g)
-    backend isa KernelAbstractions.GPU || return _forest_sweep_leaves!(y, L, x, g, α, β)
+    _host_backend(backend) && return _forest_sweep_leaves!(y, L, x, g, α, β)
     kernel! = _div_forest_kernel!(backend)
     kernel!(
         y.data, x.data, x.levels, g.spacing0, g.halo, α, β;
@@ -144,7 +144,7 @@ function _forest_sweep!(
     β,
 )
     backend = KernelAbstractions.get_backend(g)
-    backend isa KernelAbstractions.GPU || return _forest_sweep_leaves!(y, L, x, g, α, β)
+    _host_backend(backend) && return _forest_sweep_leaves!(y, L, x, g, α, β)
     _require_current(L.velocity)
     kernel! = _adv_forest_kernel!(backend)
     kernel!(
@@ -163,7 +163,7 @@ function _forest_sweep!(
     β,
 )
     backend = KernelAbstractions.get_backend(g)
-    backend isa KernelAbstractions.GPU || return _forest_sweep_leaves!(y, L, x, g, α, β)
+    _host_backend(backend) && return _forest_sweep_leaves!(y, L, x, g, α, β)
     eltype(x) <: SVector ||
         throw(ArgumentError("self-advection u·∇u requires an SVector-valued field"))
     kernel! = _adv_forest_kernel!(backend)
@@ -199,7 +199,7 @@ function _forest_sweep!(
     y::PackedBlockField, S::CoeffScaling{<:Number}, x::PackedBlockField, g::BlockForest, α, β
 )
     backend = KernelAbstractions.get_backend(g)
-    backend isa KernelAbstractions.GPU || return _forest_sweep_leaves!(y, S, x, g, α, β)
+    _host_backend(backend) && return _forest_sweep_leaves!(y, S, x, g, α, β)
     kernel! = _scale_forest_kernel!(backend)
     kernel!(y.data, x.data, _coeff(S), g.halo, α, β; ndrange=(g.blocksize..., nleaves(g)))
     return y
@@ -214,7 +214,7 @@ function _forest_sweep!(
     β,
 )
     backend = KernelAbstractions.get_backend(g)
-    backend isa KernelAbstractions.GPU || return _forest_sweep_leaves!(y, S, x, g, α, β)
+    _host_backend(backend) && return _forest_sweep_leaves!(y, S, x, g, α, β)
     # @inbounds in the kernel would turn a foreign coefficient into UB, not an
     # error. Extents, not identity: adaptation clones the forest wrapper (the
     # topology and its generation Ref are shared), so === would reject adapted
@@ -233,7 +233,7 @@ function _forest_sweep!(
     y::PackedBlockField, L::IdentityOp, x::PackedBlockField, g::BlockForest, α, β
 )
     backend = KernelAbstractions.get_backend(g)
-    backend isa KernelAbstractions.GPU || return _forest_sweep_leaves!(y, L, x, g, α, β)
+    _host_backend(backend) && return _forest_sweep_leaves!(y, L, x, g, α, β)
     kernel! = _scale_forest_kernel!(backend)
     # κ = true: α * true * x ≡ α * x bit-exactly.
     kernel!(y.data, x.data, true, g.halo, α, β; ndrange=(g.blocksize..., nleaves(g)))
@@ -280,7 +280,7 @@ function _forest_sweep!(
         _exchange_schedule(g).cfflux, g.blocksize,
     )
     backend = KernelAbstractions.get_backend(g)
-    backend isa KernelAbstractions.GPU || return _forest_sweep_leaves!(y, D, x, g, α, β)
+    _host_backend(backend) && return _forest_sweep_leaves!(y, D, x, g, α, β)
     kernel! = _diff_forest_kernel!(backend)
     kernel!(
         y.data, x.data, D.κ.data, x.levels, g.spacing0, g.halo, D.avg, α, β;
@@ -345,7 +345,7 @@ function _forest_adjoint_sweep!(
     x̄::PackedBlockField, L::Laplacian, ȳ::PackedBlockField, g::BlockForest, α
 )
     backend = KernelAbstractions.get_backend(g)
-    backend isa KernelAbstractions.GPU ||
+    _host_backend(backend) &&
         return _forest_adjoint_sweep_leaves!(x̄, L, ȳ, g, α)
     zero_ghosts!(ȳ)
     kernel! = _lap_adjoint_forest_kernel!(backend)
@@ -360,7 +360,7 @@ function _forest_adjoint_sweep!(
     x̄::PackedBlockField, L::Derivative, ȳ::PackedBlockField, g::BlockForest, α
 )
     backend = KernelAbstractions.get_backend(g)
-    backend isa KernelAbstractions.GPU ||
+    _host_backend(backend) &&
         return _forest_adjoint_sweep_leaves!(x̄, L, ȳ, g, α)
     zero_ghosts!(ȳ)
     kernel! = _deriv_adjoint_forest_kernel!(backend)
@@ -375,7 +375,7 @@ function _forest_adjoint_sweep!(
     x̄::PackedBlockField, L::Gradient, ȳ::PackedBlockField, g::BlockForest, α
 )
     backend = KernelAbstractions.get_backend(g)
-    backend isa KernelAbstractions.GPU ||
+    _host_backend(backend) &&
         return _forest_adjoint_sweep_leaves!(x̄, L, ȳ, g, α)
     zero_ghosts!(ȳ)
     kernel! = _grad_adjoint_forest_kernel!(backend)
@@ -390,7 +390,7 @@ function _forest_adjoint_sweep!(
     x̄::PackedBlockField, L::Divergence, ȳ::PackedBlockField, g::BlockForest, α
 )
     backend = KernelAbstractions.get_backend(g)
-    backend isa KernelAbstractions.GPU ||
+    _host_backend(backend) &&
         return _forest_adjoint_sweep_leaves!(x̄, L, ȳ, g, α)
     zero_ghosts!(ȳ)
     kernel! = _div_adjoint_forest_kernel!(backend)
@@ -430,7 +430,7 @@ function _forest_adjoint_sweep!(
 )
     _require_current(D.κ)
     backend = KernelAbstractions.get_backend(g)
-    if backend isa KernelAbstractions.GPU && eltype(D.κ) <: Real
+    if !_host_backend(backend) && eltype(D.κ) <: Real
         size(D.κ.data) == size(ȳ.data) || throw(
             ArgumentError("diffusion coefficient does not match the packed field extents")
         )

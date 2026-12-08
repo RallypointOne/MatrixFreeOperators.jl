@@ -152,6 +152,14 @@ end
 _first_undistributable(L::AbstractOperator) = _distributable(L) ? nothing : L
 
 function _check_distributable(L::AbstractOperator)
+    # Same gate as `prepare`. Every whitelisted type is linear on its own; what this
+    # catches is one sitting on a grid with a FunctionBC face (see `_linear_grid`).
+    islinear(L) || throw(
+        ArgumentError(
+            "prepare_distributed requires a linear operator; for nonlinear operators " *
+            "prepare the Jacobian linearize(L, u0) instead",
+        ),
+    )
     _distributable(L) && return L
     culprit = something(_first_undistributable(L), L)
     reason = _undistributable_reason(culprit)
@@ -585,7 +593,7 @@ the segment's job, not this function's — see [`_dist_adjoint_segment!`](@ref).
 """
 function _dist_capply_adjoint!(x̄s, node::DistLeaf, ȳs, ctx, α, β)
     # No isselfadjoint/isdiagonal shortcut here, deliberately, unlike the forest
-    # walk in linalg.jl. `_selfadjoint_grid` is true for any CartesianGrid, so
+    # walk in linalg.jl. `_selfadjoint_grid` never looks at Interface faces, so
     # the trait still claims self-adjointness on a slab whose cut faces are
     # Interface; the leaf ignores it and branches on `_has_interface` instead.
     # Taking the shortcut would route to the forward action, whose contract wants

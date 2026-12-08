@@ -112,7 +112,7 @@ extension so the core keeps zero AD dependencies:
 | Sweep | Reverse pass |
 |---|---|
 | `_exchange_storage!` — inter-block halo exchange on a `BlockForest` | `_exchange_storage_adjoint!` |
-| `_bc_storage!` — the physical-BC face pass | `_bc_storage_adjoint!` |
+| `_bc_storage!` — the physical-BC face pass (built-in BCs; a `FunctionBC` callback is taped instead) | `_bc_storage_adjoint!` |
 
 Both are **constant, parameter-free linear maps**: they overwrite ghost cells with
 weighted sums of interior cells, and the weights come from grid topology and

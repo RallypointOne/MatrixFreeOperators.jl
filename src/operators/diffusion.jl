@@ -48,8 +48,12 @@ function _coeff_ghost_dims!(data, g, ::Val{D}, bcs::Tuple) where {D}
     h = halo_width(g)[D]
     n = local_size(g)[D]
     for k in 1:h
-        _copy_coeff_ghost!(data, Val(D), h + 1 - k, lo, _source_low(lo, h, n, k))
-        _copy_coeff_ghost!(data, Val(D), h + n + k, hi, _source_high(hi, h, n, k))
+        _copy_coeff_ghost!(
+            data, Val(D), _ghost_layer(-1, k, h, n), lo, _source_layer(lo, -1, k, h, n)
+        )
+        _copy_coeff_ghost!(
+            data, Val(D), _ghost_layer(1, k, h, n), hi, _source_layer(hi, 1, k, h, n)
+        )
     end
     return _coeff_ghost_dims!(data, g, Val(D + 1), Base.tail(bcs))
 end
@@ -131,7 +135,8 @@ function _coeff_mirror!(
 ) where {N}
     hd, nd = h[d], n[d]
     for k in 1:hd
-        ghost, source = side == -1 ? (hd + 1 - k, hd + k) : (hd + nd + k, hd + nd + 1 - k)
+        ghost = _ghost_layer(side, k, hd, nd)
+        source = _interior_layer(side, k, hd, nd)
         _leaf_view(store, lay, i, _face_box(d, ghost:ghost, h, n)) .=
             _leaf_view(store, lay, i, _face_box(d, source:source, h, n))
     end
@@ -646,7 +651,7 @@ end
 _extended_coeff(κ::AbstractBlockField, bf::BlockForest) =
     fill_coefficient_ghosts!(copy(κ), bf)
 
-islinear(::Diffusion) = true
+islinear(D::Diffusion) = _linear_grid(D.grid)
 isconstant(::Diffusion) = true
 isdiagonal(::Diffusion) = false
 isselfadjoint(D::Diffusion) = _selfadjoint_grid(D.grid) && eltype(D.κ) <: Real
@@ -708,7 +713,7 @@ function apply_adjoint!(x̄::Field, D::Diffusion, ȳ::Field, g::AbstractGrid, α
     # transpose must scatter cotangents into them for halo_update_adjoint! / the slab
     # reduction to fold across blocks.
     Dc = _conj_op(D)
-    _has_interface(g) || return apply!(x̄, Dc, ȳ, g, α, β)
+    _forward_is_adjoint(g) && return apply!(x̄, Dc, ȳ, g, α, β)
     # The transpose is `adjoint_gather!` split by region (issue #77). Both face
     # averages are symmetric, so every row of the transpose is the forward stencil on
     # a ghost-zeroed ȳ: at an interior cell all neighbour reads are in bounds and the

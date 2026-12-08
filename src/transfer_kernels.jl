@@ -195,7 +195,7 @@ function _run_exchange!(x::PackedBlockField, g::BlockForest, sched::ExchangeSche
     backend = KernelAbstractions.get_backend(x.data)
     # Gate before the schedule_device Ref load: the CPU path must never pay the
     # abstract-Ref dispatch (protects the 0-alloc CPU mul! claim).
-    backend isa KernelAbstractions.GPU || return _run_exchange_host!(x, sched)
+    _host_backend(backend) && return _run_exchange_host!(x, sched)
     ds = _device_schedule(g, sched, backend)
     _run_copies_device!(x.data, ds, g, backend)
     _run_fills_device!(x.data, ds.interp, ds.interp_terms, ds.interp_maxcells, backend)
@@ -205,7 +205,7 @@ end
 
 function _run_bc!(x::PackedBlockField, g::BlockForest, sched::ExchangeSchedule)
     backend = KernelAbstractions.get_backend(x.data)
-    backend isa KernelAbstractions.GPU || return _run_bc_host!(x, g, sched)
+    _host_backend(backend) && return _run_bc_host!(x, g, sched)
     ds = _device_schedule(g, sched, backend)
     _bc_faces_launch!(
         _bc_face_kernel!(backend), x.data, g.bc, ds.bcfaces, g.halo, g.blocksize,
@@ -230,13 +230,15 @@ function _bc_faces_launch!(
     for k in 1:h
         if !isempty(flo)
             kernel!(
-                data, flo, _bc_sign(lo), h + 1 - k, _source_low(lo, h, n, k), Val(D);
+                data, flo, _bc_sign(lo), _ghost_layer(-1, k, h, n),
+                _source_layer(lo, -1, k, h, n), Val(D);
                 ndrange=(tshape..., length(flo)),
             )
         end
         if !isempty(fhi)
             kernel!(
-                data, fhi, _bc_sign(hi), h + n + k, _source_high(hi, h, n, k), Val(D);
+                data, fhi, _bc_sign(hi), _ghost_layer(1, k, h, n),
+                _source_layer(hi, 1, k, h, n), Val(D);
                 ndrange=(tshape..., length(fhi)),
             )
         end
