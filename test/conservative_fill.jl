@@ -92,8 +92,8 @@ end
         f = first(sched.faces)
         C = _block_array(u, f.coarse)
         F = _block_array(u, f.fine)
-        I = first(CartesianIndices(MatrixFreeOperators._cf_coarse_ghost_box(f, bf.halo, bf.blocksize)))
-        base = MatrixFreeOperators._cf_fine_base(f, I, bf.halo, bf.blocksize)
-        @test C[I] ≈ sum(o -> F[base + o], CartesianIndices((0:1, 0:1))) / 4
+        I = first(MatrixFreeOperators._cf_coarse_ghosts(f, bf.halo, bf.blocksize))
+        kids = MatrixFreeOperators._cf_children(f, I, bf.halo, bf.blocksize)
+        @test C[I] ≈ sum(J -> F[J], kids) / 4
     end
 end
